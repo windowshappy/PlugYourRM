@@ -27,7 +27,8 @@ class InfoPanel:
         pass
 
     # ---------------------------------------------------------------- 主入口
-    def draw(self, robots, outpost, rune, obs, pred, stats, draw_texts):
+    def draw(self, robots, outpost, rune, obs, pred, stats, draw_texts,
+             controlled=None, frame_label=None, status=None):
         vp = self.viewport
         rect = vp.info_rect
         c = self.resources.c
@@ -35,7 +36,8 @@ class InfoPanel:
         pg.draw.rect(vp.screen, _BG, rect)
         pg.draw.rect(vp.screen, _BORDER, rect, 2)
 
-        rows = self._build_rows(robots, outpost, rune, obs, pred, stats, draw_texts)
+        rows = self._build_rows(robots, outpost, rune, obs, pred, stats, draw_texts,
+                                controlled, frame_label, status)
         font, lines_per_row, col_count, title_height, label_width, col_width, line_height = \
             self._layout(rows, rect)
 
@@ -44,7 +46,8 @@ class InfoPanel:
                         title_height, label_width, col_width, line_height)
 
     # ---------------------------------------------------------------- 行构建
-    def _build_rows(self, robots, outpost, rune, obs, pred, stats, draw_texts):
+    def _build_rows(self, robots, outpost, rune, obs, pred, stats, draw_texts,
+                    controlled=None, frame_label=None, status=None):
         c = self.resources.c
         rows = []
 
@@ -58,6 +61,28 @@ class InfoPanel:
         def text(s, color=None):
             rows.append(("text", "", str(s),
                          c.white if color is None else color))
+
+        # CAR 段：把"车到底在哪、朝哪、走多快"变成可读数字。
+        # 主视图是跟随视角（车恒在画面中心），光看图判断不了位移，
+        # 所以这三个数才是判断"按 ↑ 有没有朝前走"的客观依据。
+        if controlled is not None:
+            chassis = controlled.chassis
+            pos = np.asarray(chassis.world_pos, float)
+            header("CAR")
+            # 车队规模 + 现在控的是第几辆：按 1 只该改右边的序号，左边总数不该变。
+            # 把这两个数摆出来，"到底是不是凭空多了一辆"就不用靠感觉猜了。
+            idx = robots.index(controlled) + 1 if controlled in robots else 0
+            kv("车队", f"第 {idx} / {len(robots)} 辆", c.observation)
+            kv("位置", f"({pos[0]:+.2f}, {pos[1]:+.2f})")
+            # 偏航用度显示：弧度对人没有直觉，而"转了多少度"是能立刻验证的
+            kv("朝向", f"{np.degrees(chassis.world_rpy[2]):+.1f}°")
+            kv("速度", f"{np.linalg.norm(chassis.world_vel):.2f} m/s")
+            # 平移参照由外部注入（渲染不反向依赖输入模块）；没有就整行不显示
+            if frame_label:
+                kv("平移参照", frame_label, c.observation)
+            # 最近一次键盘动作（创建 / 删除 / 切换）：按 1 时这一行必须显示"切换"
+            if status:
+                kv("最近动作", status, c.observation)
 
         header("VISION")
         kv("obs armors", len(obs.obs_armors) if obs is not None else 0, c.armor)

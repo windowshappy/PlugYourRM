@@ -51,6 +51,7 @@ class Session:
 
         simulator = Simulator(comm=sim_comm)
         keyboard_manager = KeyboardManager(simulator)
+        simulator.render_manager.keyboard_manager = keyboard_manager
         keeper = Keeper(tick=pipeline.tick, reset=pipeline.reset)
         keeper.run()
 

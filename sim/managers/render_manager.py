@@ -24,6 +24,8 @@ class RenderManager:
         self.robot_manager = robot_manager
         self.device_manager = device_manager
         self.bullet_manager = bullet_manager
+        # 由 Session 注入：只用来显示"平移参照"，渲染不碰输入逻辑
+        self.keyboard_manager = None
 
         frame = str(cfg.sim.frame).upper()
         world_scale = float(cfg.sim.world_scale)
@@ -58,7 +60,17 @@ class RenderManager:
 
         self.main_view.draw(robots, controlled, outpost, rune, bullets, obs, pred)
         self.camera_view.draw(robots, controlled, outpost, rune, bullets, obs, pred)
-        self.info_panel.draw(robots, outpost, rune, obs, pred, stats, texts)
+
+        # 平移参照是"输入语义"，只有 KeyboardManager 知道；渲染只是把它显示出来。
+        # 用可选的注入（None 时不显示）而不是 import，是为了让渲染不依赖输入模块：
+        # 无窗口跑的评测脚本里没有 KeyboardManager，这里也不会炸。
+        label = None
+        status = None
+        if self.keyboard_manager is not None:
+            label = "车头系" if self.keyboard_manager.trans_frame == "body" else "场地系"
+            status = self.keyboard_manager.last_action or None
+        self.info_panel.draw(robots, outpost, rune, obs, pred, stats, texts,
+                             controlled, label, status)
         if self.curve_panel.visible:
             self.curve_panel.draw()
 

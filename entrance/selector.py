@@ -11,6 +11,7 @@ import pygame as pg
 from config import cfg
 from core.interfaces.pose_solver import PoseSolver
 from core.interfaces.tracker import Tracker
+from sim.render.resources import load_cjk_font
 
 WIDTH = cfg.ui.screen_width
 HEIGHT = cfg.ui.screen_height
@@ -23,7 +24,6 @@ ROW_BG = (52, 60, 74)
 RULE = (70, 76, 86)
 CONFIRMED = (110, 220, 120)
 
-_CJK = ("microsoftyahei", "simhei", "simsun", "dengxian")
 COLUMNS = (("Tracker", Tracker), ("PoseSolver", PoseSolver))
 
 _MARGIN = 100
@@ -33,17 +33,8 @@ _ROW_H = 72
 
 
 def _load_font(size: int):
-    for name in _CJK:
-        path = pg.font.match_font(name)
-        if not path:
-            continue
-        try:
-            font = pg.font.Font(path, size)
-        except Exception:
-            continue
-        if font.size("中")[0] >= size * 0.6:
-            return font
-    return pg.font.Font(None, size)
+    """和游戏内共用同一套字体查找（WSL 直接借用 Windows 字体）。"""
+    return load_cjk_font(size)
 
 
 def select():

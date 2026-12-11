@@ -10,16 +10,26 @@
     不管进程退出（`QUIT` 与 `ESC` 归 Runner）。
 
 两条既定约定：
-    1. **平移以 W 为参照**（场地轴向）：合成方向后归一化到 TAR_SPEED，与车头朝向无关。
+    1. **平移参照可切换，默认车头系**：合成方向后按车头偏航旋转（↑ = 车头方向），
+       按 H 切成场地系（↑ = 世界 +x，与车头无关）；再归一化到 TAR_SPEED。
        归一化归本模块 —— MotionManager 只把 tar_vel 当绝对目标速度消费。
     2. **旋转意图与平移意图同形**（都是往 6 维目标里加三维向量），yaw / pitch 各写各的轴。
        把旋转压成一个标量会把俯仰塞进进偏航通道，这个错误在形状上被杜绝。
 
 开火开关的分工：KP9 = 自动瞄准、KP8 = 自动开火（都在 gimbal，作用于受控车）、
 KP0 = 手动连发（在 BulletManager，不受 auto_fire 约束，用于不开自瞄试弹道）。
+
+**键位设计的一条硬规矩：造车/删车不许用"前缀键 + 数字"这种组合键。**
+原来 `Enter + 1` 造英雄、`1` 单独按是切换受控车——同一个物理键上有两种语义，
+只能靠"Enter 现在还按着吗"来区分，而 Enter 的 KEYUP 会丢（丢焦点、窗口被抢、
+切输入法），一旦丢了，之后每次按 1 都会造一辆英雄，表现就是"车凭空多一辆"。
+现在改成：造车 F1~F6、按住 Shift 是删，`1` 只负责切换，语义互不重叠。
+Shift 用事件自带的 `event.mod` 判断（SDL 在 KEYDOWN 里直接给了当时的修饰键状态），
+不再自己维护"哪些键按着"，从根上不存在粘键。
 """
 from __future__ import annotations
 
+import math
 from typing import Optional, Set
 
 import numpy as np
@@ -33,6 +43,13 @@ class KeyboardManager:
     def __init__(self, simulator):
         self.simulator = simulator
         self.pressed_keys: Set[int] = set()
+
+        #: 平移参照：body = 车头系（↑ 永远朝车头），field = 场地系（↑ = 世界 +x）。
+        #: 默认车头系——刚上手按 ↑ 就该往前走；按 H 切场地系。
+        self.trans_frame = "body"
+
+        #: 最近一次改动车队的动作，渲染层会显示在 CAR 段（诊断"车会不会凭空多一辆"）
+        self.last_action = ""
 
         # ------------------------------------------------ 键位表（数据，不是逻辑）
         # 平移：键 -> 场地轴单位向量（+x 俯视图向上、+y 向左、+z 向上）
@@ -63,18 +80,24 @@ class KeyboardManager:
             pg.K_x: about_y(Motion.GIMBAL_PITCH_DOWN),
         }
 
-        # 组合键目标：Enter + 数字建车、Backspace + 数字删车
+        # 造车 / 造装置：F 键，独立于任何"前缀键"，不存在和单键抢语义的可能。
+        # 和所有 F 键一样，笔记本上可能要配合 Fn 按（ThinkPad 默认把 F1~F12 当多媒体键）。
         self.create_keys = {
-            pg.K_1: EntityType.Hero,
-            pg.K_2: EntityType.Infantry,
-            pg.K_3: EntityType.Sentry,
-            pg.K_4: EntityType.Engineer,
+            pg.K_F1: EntityType.Hero,
+            pg.K_F2: EntityType.Infantry,
+            pg.K_F3: EntityType.Sentry,
+            pg.K_F4: EntityType.Engineer,
+            pg.K_F5: EntityType.Outpost,
+            pg.K_F6: EntityType.Rune,
         }
-        self.digit_keys = {getattr(pg, "K_%d" % i): i for i in range(10)}
+        # 删车用"第几辆"：F1 删第 1 辆、F2 删第 2 辆……（存的是列表下标，从 0 起）。
+        # 位置是按车队顺序，不是按车型 —— 同一种车可以有好几辆，只有序号唯一。
+        self.remove_slot_keys = {pg.K_F1: 0, pg.K_F2: 1, pg.K_F3: 2, pg.K_F4: 3}
 
         self.spec_key_func_map = {
             pg.K_r: self._reset,
             pg.K_SPACE: self._instant_stop,
+            pg.K_h: self._toggle_trans_frame,
             pg.K_KP9: self._toggle_auto_aiming,
             pg.K_KP8: self._toggle_auto_fire,
             pg.K_KP0: self._toggle_manual_trigger,
@@ -95,8 +118,9 @@ class KeyboardManager:
             return
         if event.type == pg.KEYDOWN:
             self.pressed_keys.add(event.key)
-            if not self.handle_combo_key(event.key):
-                self.handle_single_key(event.key)
+            # 把事件自带的修饰键状态一起传下去：Shift 决定 F 键是"造"还是"删"。
+            # 读 event.mod 而不是自己记 Shift 按没按过，就不存在修饰键粘住的问题。
+            self.handle_single_key(event.key, getattr(event, "mod", 0))
         elif event.type == pg.KEYUP:
             self.pressed_keys.discard(event.key)
 
@@ -110,14 +134,31 @@ class KeyboardManager:
         gimbal = robot.gimbal
         mm = self.simulator.motion_manager
 
-        # 平移：多键合成方向，归一化到 TAR_SPEED
+        # 平移：多键合成方向，归一化到 TAR_SPEED（车头系时先按车头偏航旋转）
+        #
+        # 为什么要归一化：同时按 ↑ 和 → 时两向量相加长度是 √2，
+        # 不归一化就会斜着走更快（而且物理上限一样，表现为"斜走起步更猛"）。
         total = np.zeros(3)
         for key, vec in self.trans_keys.items():
             if key in self.pressed_keys:
                 total += vec
         norm = float(np.linalg.norm(total))
         if norm > 1e-9:
-            mm.add_intents(chassis, [self._make_intent(total / norm * MotionConfig.TAR_SPEED)])
+            direction = total / norm
+            if self.trans_frame == "body":
+                # 把"相对车头的方向"绕 Z 转成"世界方向"。
+                # 表里存的是车体轴（↑ = +x 车头），physics 只认世界速度，
+                # 所以这里是唯一需要"车头是谁"的一步。
+                # 只绕 Z：平移不做俯仰/横滚，底盘那两轴由物理约束压住。
+                yaw = float(chassis.world_rpy[2])
+                cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
+                # 标准 Rz 旋转：(x, y) -> (x cos - y sin, x sin + y cos)
+                direction = np.array([
+                    cos_yaw * direction[0] - sin_yaw * direction[1],
+                    sin_yaw * direction[0] + cos_yaw * direction[1],
+                    direction[2],
+                ])
+            mm.add_intents(chassis, [self._make_intent(direction * MotionConfig.TAR_SPEED)])
 
         # 底盘旋转：各键叠加，不归一化（同时按慢转+快转就该更快）
         omg = np.zeros(3)
@@ -149,41 +190,73 @@ class KeyboardManager:
 
         return intent
 
-    # ------------------------------------------------------------ 组合键
-    def handle_combo_key(self, key: int) -> bool:
-        """返回是否已被组合键消费。"""
-        if pg.K_BACKSPACE in self.pressed_keys:
-            if key in self.digit_keys:
-                self.simulator.robot_manager.remove_robot(self.digit_keys[key])
-                return True
-            if key == pg.K_KP1:
-                self.simulator.device_manager.remove_device(EntityType.Outpost)
-                return True
-            if key == pg.K_KP2:
-                self.simulator.device_manager.remove_device(EntityType.Rune)
-                return True
-
-        if pg.K_RETURN in self.pressed_keys:
-            if key in self.create_keys:
-                self.simulator.robot_manager.add_robot(self.create_keys[key])
-                return True
-            if key == pg.K_KP1:
-                self.simulator.device_manager.add_device(EntityType.Outpost)
-                return True
-            if key == pg.K_KP2:
-                self.simulator.device_manager.add_device(EntityType.Rune)
-                return True
-
-        return False
-
     # ------------------------------------------------------------ 单键
-    def handle_single_key(self, key: int) -> None:
+    def handle_single_key(self, key: int, mod: int = 0) -> None:
+        """所有一次性动作的唯一入口。
+
+        `mod` 是 KEYDOWN 事件自带的修饰键掩码（SDL 给的当场状态），
+        只用它判 Shift —— 不维护"谁按着"的状态，就不会出现粘键。
+        """
+        # 1：切换受控车。整个键位表里，这个键只有这一种语义。
         if key == pg.K_1:
+            robots = self.simulator.robot_manager.robots
             self.simulator.robot_manager.switch_control_robot()
+            controlled = self.simulator.robot_manager.controlled_robot
+            if controlled is not None and controlled in robots:
+                self._note("切换受控车", f"第 {robots.index(controlled) + 1} / {len(robots)} 辆")
             return
+
+        # F1~F6：造；按住 Shift 是删。F1~F4 对应车，F5/F6 对应前哨/符。
+        if key in self.create_keys:
+            entity_type = self.create_keys[key]
+            shifted = bool(mod & pg.KMOD_SHIFT)
+            if not shifted:
+                self._create(entity_type)
+            elif key in self.remove_slot_keys:
+                self._remove_robot_at(self.remove_slot_keys[key])
+            else:
+                self._remove_device(entity_type)
+            return
+
         func = self.spec_key_func_map.get(key)
         if func is not None:
             func()
+
+    # ------------------------------------------------------------ 车队增删
+    def _create(self, entity_type: EntityType) -> None:
+        """造一个实体。车走 RobotManager，装置走 DeviceManager —— 两个管理器各自记账。"""
+        if entity_type in (EntityType.Outpost, EntityType.Rune):
+            self.simulator.device_manager.add_device(entity_type)
+            self._note(f"创建 {entity_type.name}")
+        else:
+            self.simulator.robot_manager.add_robot(entity_type)
+            self._note(f"创建 {entity_type.name}",
+                       f"{len(self.simulator.robot_manager.robots)} 辆")
+
+    def _remove_robot_at(self, index: int) -> None:
+        """按车队顺序删第 index 辆（从 0 数）。越界就什么也不做，并说明原因。"""
+        robots = self.simulator.robot_manager.robots
+        if not (0 <= index < len(robots)):
+            self._note("删除失败", f"没有第 {index + 1} 辆")
+            return
+        self.simulator.robot_manager.remove_robot(index)
+        self._note(f"删除第 {index + 1} 辆",
+                   f"剩 {len(self.simulator.robot_manager.robots)} 辆")
+
+    def _remove_device(self, entity_type: EntityType) -> None:
+        self.simulator.device_manager.remove_device(entity_type)
+        self._note(f"删除 {entity_type.name}")
+
+    # ------------------------------------------------------------ 状态反馈
+    def _note(self, action: str, detail: str = "") -> None:
+        """记下最近一次会改动车队的键盘动作。
+
+        为什么要有：主视图是跟随视角，切车时相机跟着跳，"多了一辆"和"相机换了个
+        跟拍对象"在画面上长得一模一样。把它写到 last_action，界面上就能直接看到
+        "刚才发生的是创建还是切换"，不用靠猜。同时打一份到终端。
+        """
+        self.last_action = f"{action}" + (f" · {detail}" if detail else "")
+        print(f"[Keyboard] {self.last_action}")
 
     # ------------------------------------------------------------ 特殊动作
     def _reset(self) -> None:
@@ -195,6 +268,10 @@ class KeyboardManager:
         robot = self.simulator.robot_manager.controlled_robot
         if robot is not None:
             self.simulator.motion_manager.instant_stop(robot.chassis)
+
+    def _toggle_trans_frame(self) -> None:
+        """H：切换底盘平移参照——车头系（↑ 朝车头）/ 场地系（↑ = 世界 +x）。"""
+        self.trans_frame = "field" if self.trans_frame == "body" else "body"
 
     def _toggle_auto_aiming(self) -> None:
         robot = self.simulator.robot_manager.controlled_robot

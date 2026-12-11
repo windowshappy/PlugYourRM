@@ -14,6 +14,9 @@ from core.algorithms.math.transform import rpy_to_R
 from sim.render.helpers import rel_to_world
 
 _BG = (20, 20, 20)
+_GRID = (38, 42, 48)
+_HEADING = (210, 214, 220)
+_VELOCITY = (90, 255, 140)
 _ORIGIN_FG = (255, 220, 0)
 _ORIGIN_BG = (140, 110, 0)
 _RUNE_BASE_LINE = (140, 146, 156)
@@ -44,6 +47,7 @@ class MainView:
         pg.draw.rect(vp.screen, _BG, rect)
         pg.draw.rect(vp.screen, c.white, rect, 2)
 
+        self._draw_grid()
         self._draw_origin()
         self._draw_robots(robots, controlled)
         self._draw_outpost(outpost)
@@ -79,6 +83,33 @@ class MainView:
         return screen_pos
 
     # ---------------------------------------------------------------- 内容
+    def _draw_grid(self):
+        """1 m 网格。跟随视角下没有参照，很容易误判"车没动/在倒着走"。"""
+        vp = self.viewport
+        rect = vp.main_rect
+        s = self.world_scale
+        if s < 8.0:                      # 缩得太小就别画了，会糊成一片
+            return
+
+        # 这里的做法是"反投影"：已知视口四角在屏幕上的像素，反算它们对应的世界坐标，
+        # 再按整数米遍历。比"遍历整个世界画线"便宜，也不会画出视口外的无数条线。
+        cx, cy = self._center_screen
+        x_max = (cy - rect.top) / s
+        x_min = (cy - rect.bottom) / s
+        y_min = (cx - rect.right) / s
+        y_max = (cx - rect.left) / s
+
+        # 世界 x 恒定 -> 屏幕上是一条水平线（v 固定）；世界 y 恒定 -> 竖直线。
+        # 跳过 0 的两条：x=0 / y=0 由原点和边框负责，画重复了会显得更亮。
+        for wx in range(int(math.floor(x_min)), int(math.ceil(x_max)) + 1):
+            v = int(round(cy - wx * s))
+            if wx != 0 and rect.top <= v <= rect.bottom:
+                pg.draw.line(vp.screen, _GRID, (rect.left, v), (rect.right, v))
+        for wy in range(int(math.floor(y_min)), int(math.ceil(y_max)) + 1):
+            u = int(round(cx - wy * s))
+            if wy != 0 and rect.left <= u <= rect.right:
+                pg.draw.line(vp.screen, _GRID, (u, rect.top), (u, rect.bottom))
+
     def _draw_origin(self):
         vp = self.viewport
         origin = self._to_screen(np.zeros(3))
@@ -105,6 +136,29 @@ class MainView:
                 self._draw_armor_box(armor, armor_color)
                 for corner in armor.light_corners:
                     self._draw_point(corner, armor_color, 4)
+        if controlled is not None:
+            self._draw_car_vectors(controlled)
+
+    def _draw_car_vectors(self, robot):
+        """车头方向（白）与实际速度（绿）：两者是否重合，就是参考系看得见的样子。
+
+        为什么非画不可：主视图是"跟随车"的，车永远在屏幕正中，
+        只有背景在滑动。光看车，根本分不出它是在往前开还是在后退。
+        有了这两支箭头，"按 ↑ 是不是朝车头走"就变成一个可以目视确认的问题：
+            - 车头系（默认）：两箭头重合
+            - 场地系：转身后两箭头分开，绿色仍指世界 +x
+        """
+        chassis = robot.chassis
+        # R 的第一列就是车体 x 轴在世界系下的方向，也就是车头
+        heading = rpy_to_R(chassis.world_rpy)[:, 0]
+        self._draw_arrow(chassis.world_pos, heading, _HEADING, length=0.32, width=2)
+
+        # 速度箭头：低于 0.05 m/s 视为静止（加速度爬升的瞬间方向不稳，画出来会抖）
+        speed = float(np.linalg.norm(chassis.world_vel))
+        if speed > 0.05:
+            # 长度按速度缩放但夹在 0.6 m 内，避免高速时箭头戳出视口
+            self._draw_arrow(chassis.world_pos, chassis.world_vel, _VELOCITY,
+                             length=min(0.6, 0.3 * speed), width=4)
 
     def _draw_outpost(self, outpost):
         if outpost is None:
