@@ -50,6 +50,7 @@ from core.bus.public_bus import debug_plot, debug_text
 from core.entities.property.entity_types import EntityType, TargetType
 from core.interfaces.tracker import Tracker, register_tracker
 from custom.components.traj_solvers.tjurm_traj_solver import TjurmTrajSolver
+from custom.schemes.your_scheme.spin_estimator import SpinEstimator
 
 #: 云台到位容差（判"能不能开火"）的上限。
 #: 数量级：3 m 处 1° 约 5 cm。小板 135×55 mm（半宽 67.5 / 半高 27.5 mm）。
@@ -107,6 +108,13 @@ PRED_ITERS = 2
 MAX_TARGET_SPEED = 8.0
 JUMP_MARGIN = 0.15
 
+#: 选板连续性门限（米）：上一帧瞄的那块板，在新一帧里最多允许挪这么远。
+#: 0.45 m 的依据：同一辆车上最远的两块板相距 2r ≈ 0.5 m，而同一块板每帧只挪
+#: 1~2 cm（50 Hz）。所以门限只要远小于"板间距"、远大于"板速"，就能把
+#: "同一块板"和"换了块板"分开。超过门限说明这块板没了（被挡掉/目标换了），
+#: 这时才退回"离画面中心最近"重选。
+SELECT_GATE = 0.45
+
 
 @register_tracker("yours")
 class YourTracker(Tracker):
@@ -121,6 +129,14 @@ class YourTracker(Tracker):
         # —— 如果换成固定 0.2 s 的飞行时间，近处会过冲、远处会欠补。
         self.traj = TjurmTrajSolver(frame=self.frame)
         self._dbg_n = 0
+
+        # 小陀螺模型（M3）：自转目标要绕中心转着预测，不能沿速度直线外推。
+        # 这里只放一个实例，几何参数按目标类型在第一次见到它时装配
+        # （车长/2、车宽/2、板数），换目标类型就整块重建。
+        self.spin = SpinEstimator()
+        self._spin_type = None      # self.spin 当前是按哪种实体建的
+        #: 上一帧选中的那块板在世界系的位置，用于选板连续性
+        self._last_sel_world = None
 
         # ---- 以下四个是"有状态"的部分，reset 时必须一起清掉 ----
         #: 上一帧观测时刻（用于判新帧 + 算 dt）
@@ -144,6 +160,9 @@ class YourTracker(Tracker):
         self._samples.clear()
         self._cache_ts = None
         self._cache = None
+        self.spin.reset()
+        self._spin_type = None
+        self._last_sel_world = None
 
     # ------------------------------------------------------------------ 主入口
     def step(self, obs, self_state) -> List[Prediction]:
@@ -236,7 +255,7 @@ class YourTracker(Tracker):
         只发 servo 当你以为"指令就是弹道"，那么云台实际指向永远差 2°；
         只发 impact，则云台追不上、开火门限不满足。两个都要，各归其位。
         """
-        armor = self._select(obs)
+        armor = self._select(obs, self_state)
         if armor is None:
             return None
 
@@ -248,17 +267,23 @@ class YourTracker(Tracker):
         # 云台一转，同一个静止目标在 G 系里的坐标就会变——直接差分会把云台转速
         # 当成目标速度（而且是反向的），前推就会越推越偏。
         world = self._to_world(pos_work, self_state)
+        # 记下"这一帧瞄的是哪块板"，下一帧选板要靠它保持连续（见 _select）
+        self._last_sel_world = world.copy()
         self._observe_motion(world, obs.timestamp)
+        # 同一次观测里再喂一遍给自转估计器：它用的是板的绝对偏航角
+        # （板跟着车体转，云台角与之无关），所以必须从 rel_rpy 里取。
+        self._observe_spin(armor, world, obs.timestamp, self_state)
 
         # 伺服指令点：瞄"飞行时间 + 伺服滞后"之后的位置。
         # 飞行时间来自弹道解算，而弹道解算又需要瞄点，所以做 PRED_ITERS 轮不动点迭代。
+        # 目标在自转时，_predict 走的是"绕中心转"，不是"沿速度推"。
         servo_world = world.copy()
         solved = None
         for _ in range(PRED_ITERS):
             solved = self.traj.solve_aim(self._to_work(servo_world, self_state), self_state)
             if solved is None:
                 break
-            servo_world = world + self._vel * (float(solved[2]) + LATENCY)
+            servo_world = self._predict(world, float(solved[2]) + LATENCY)
 
         # 最后再解一次，保证下面的 yaw/pitch 和最终 servo_world 是同一对
         solved = self.traj.solve_aim(self._to_work(servo_world, self_state), self_state)
@@ -281,7 +306,7 @@ class YourTracker(Tracker):
         fly_time = float(fly_time)
 
         # 火控基准点：只补飞行时间（不补伺服滞后）——子弹到达时目标在哪
-        impact_world = world + self._vel * fly_time
+        impact_world = self._predict(world, fly_time)
         impact_sol = self.traj.solve_aim(self._to_work(impact_world, self_state), self_state)
         if impact_sol is None:
             yaw_impact, pitch_impact = yaw, pitch_up
@@ -330,9 +355,19 @@ class YourTracker(Tracker):
             if dt <= 1e-6:
                 # 同一帧：什么都没变，速度保持不变（置 0 会每 6 帧丢一次速度）
                 return
-            # 真换目标：位移远超"可能的最大速度"，清空重来
-            if float(np.linalg.norm(world - self._last_world)) > MAX_TARGET_SPEED * dt + JUMP_MARGIN:
+            # "真换目标"的位移上限。自转目标要放宽：
+            # 4 块板相隔 90°，换板时位置会一次跳过最多约 2r（0.4~0.5 m），
+            # 用匀速阈值去判会把"正常换板"误判成"换了一辆车"，
+            # 于是每换一次板就把窗口清空，自转模型永远攒不够样本。
+            margin = JUMP_MARGIN
+            if abs(self.spin.omega) > 0.0:
+                margin += abs(self.spin.omega) * 0.5 * dt + 0.25
+            if float(np.linalg.norm(world - self._last_world)) > MAX_TARGET_SPEED * dt + margin:
                 self._samples.clear()
+                # 换了目标：自转状态（中心、转速、窗口）一起清掉，
+                # 否则新目标的预测会绕着旧目标的圆心转。
+                self.spin.reset()
+                self._spin_type = None
         self._last_ts = float(ts)
         self._last_world = world.copy()
         self._samples.append((float(ts), world.copy()))
@@ -352,7 +387,6 @@ class YourTracker(Tracker):
 
     @staticmethod
     def _fit_velocity(samples):
-        """最小二乘拟合 pos(t) 的斜率；剔掉一个最大残差点后重拟合一次。"""
         def slope_of(items):
             t = np.array([s[0] for s in items], float)
             p = np.array([s[1] for s in items], float)
@@ -380,6 +414,56 @@ class YourTracker(Tracker):
                 slope = slope2
         return slope
 
+    # ------------------------------------------------------------------ 自转
+    def _observe_spin(self, armor, world, ts, self_state) -> None:
+        """把这一帧观测喂给自转估计器（M3 小陀螺）。
+
+        注意只喂**位置**，不喂姿态角。原因见 spin_estimator 的文件头：
+        正面看板时 PnP 的偏航角几乎不可观测（6 m 处静止靶逐帧抖 7°），
+        拿它求 ω 会把匀速直线误判成自转。位置反而是可靠的（横向毫米级）。
+
+        额外把云台位置传进去，是为了让残差检验只算"垂直于视线"的分量
+        —— 单目 PnP 的深度误差在 6 m 能有 5 cm，横向只有几毫米，
+        而命中恰恰只对横向敏感。细节见 SpinEstimator._residual。
+
+        换目标类型（车 -> 前哨）时几何参数不同（半径 0.25/0.20 vs 0.275，
+        板数 4 vs 3），必须整块重建，不能沿用旧的。
+        """
+        if armor.entity_type is not self._spin_type:
+            r_len, r_wid, count = self._spin_geometry(armor.entity_type)
+            self.spin = SpinEstimator(radius_length=r_len, radius_width=r_wid,
+                                      armor_count=count)
+            self._spin_type = armor.entity_type
+        self.spin.update(ts, world, view_pos=np.asarray(self_state.gimbal.pos, float))
+
+    @staticmethod
+    def _spin_geometry(entity_type):
+        """按目标类型取"板到中心的距离"两个候选 + 板数。
+
+        车的板贴在车身上：i 偶数的板在长边（车长/2，低板），
+        i 奇数的板在宽边（车宽/2，高板）。前哨三块板同一个半径。
+        """
+        if entity_type is EntityType.Outpost:
+            r = float(cfg.outpost.radius)
+            return r, r, int(cfg.outpost.armor_count)
+        name = EntityType.get_name(entity_type)
+        spec = cfg.robot[name]
+        return 0.5 * float(spec.length), 0.5 * float(spec.width), int(spec.armor_count)
+
+    def _predict(self, world, dt: float) -> np.ndarray:
+        """统一的"dt 之后目标在哪"。
+
+        两种模型二选一，切换是**自动**的：
+            自转模型（spin.active）—— 绕估出来的中心转 ω·dt
+            匀速模型            —— world + v·dt
+        为什么不做成混合权重：两个模型对同一个目标的预测差着几厘米，
+        按权重混会得到"既不在圆上也不在直线上"的点，反而更差。
+        谁在生效要能在调试面板里看见（见 _debug 的 SPIN/LIN 标记）。
+        """
+        if self.spin.active:
+            return self.spin.predict(world, dt)
+        return np.asarray(world, float) + self._vel * float(dt)
+
     # ------------------------------------------------------------------ 坐标换算
     def _to_world(self, pos, self_state):
         """工作系 -> 世界系。G 系只差一个平移（原点在云台中心）。"""
@@ -394,17 +478,41 @@ class YourTracker(Tracker):
         return world.copy()
 
     # ------------------------------------------------------------------ 选谁
-    @staticmethod
-    def _select(obs):
-        """第 1 步：离画面中心最近的一块板。
+    def _select(self, obs, self_state):
+        """第 1 步：选一块板来打。
 
-        为什么用"离中心近"作判据：本项目相机主点就在图像中心，
-        板越靠近中心，云台要转的角度越小，命中它所需的到位时间越短。
-        这不是最优判据（还要看板是否正对、血量、威胁度），
-        但它是**无状态**的——只依赖当前这一帧，先把链路跑通。
+        判据分两级，顺序很重要：
+
+        1) **粘住上一帧那块**（有状态）：观测里根本没有目标身份，
+           一辆自转的车在 50 Hz 下每帧转过 0.08 rad，同一块板只挪 1~2 cm，
+           而隔壁那块在 0.2~0.3 m 外。所以"离上一帧瞄的点最近"几乎不可能选错；
+           反过来，只按"离画面中心最近"选，两块板在中心附近时会**逐帧来回跳**
+           ——实测 6 m / 4 rad/s 时每秒跳 40 次，瞄准点在两块板之间甩，
+           云台跟着甩，开火门限只有 30% 的时间能满足。这是选板的锅，不是预测的锅。
+
+        2) 没有历史（刚上电 / 换了目标）才退回"离画面中心最近"：
+           本项目相机主点就在图像中心，板越靠中心，云台要转的角度越小。
+
+        门限 SELECT_GATE 的作用：上一步瞄的板如果已经被挡掉或目标整个换了，
+        没有哪块板落在门限内，那就老老实实按画面中心重选，而不是硬粘一个远处的板。
         """
-        best = None
-        best_score = float("inf")
+        best, best_score = None, float("inf")
+        ref = self._last_sel_world
+
+        # 粘滞只在"自转模型确实在跑"时才开：
+        # 匀速直线目标本来就不会一块板换另一块（换也是被挡住），
+        # 硬粘着上一帧的点反而会把瞄准点锁在刚刚被挡住的那块上（旧点落在车后），
+        # 实测 6 m / 1.38 m/s 会被这一下从 10 中拖到 8 中，3 m 更明显。
+        if ref is not None and self.spin.active:
+            for armor in obs.obs_armors:
+                w = self._to_world(np.asarray(armor.rel_pos, float).reshape(3), self_state)
+                d = float(np.linalg.norm(w - ref))
+                if d < best_score:
+                    best, best_score = armor, d
+            if best is not None and best_score <= SELECT_GATE:
+                return best
+            best, best_score = None, float("inf")
+
         for armor in obs.obs_armors:
             pts = armor.image_points_2d
             # 没有四角像素（比如符只给了中心）时排到最后，避免抢走装甲板
@@ -448,9 +556,14 @@ class YourTracker(Tracker):
         fly = "--" if fly_time is None else f"{fly_time:.2f}"
         if speed is None:
             speed = float(np.linalg.norm(self._vel))
+        # 模型标记：SPIN 表示这一帧走的是"绕中心转"，LIN 是"沿速度推"。
+        # 转速 ω 单独写出来 —— 小陀螺打不准时，先看这里是不是 0（模型没切过去），
+        # 再看 ω 的数对不对（2 rad/s 是 KP7 的 spin_slow，8 是 spin_fast）。
+        model = "SPIN" if self.spin.active else "LIN"
         # 提前量直接写出来：有它才能判断"打得不准"是提前量不够还是坐标系错了
         debug_text(f"{armor.entity_type.name} d={dist:.2f}m v={speed:.1f}m/s "
-                   f"lead={lead * 100:.0f}cm fly={fly}s fire={int(fire)}",
+                   f"lead={lead * 100:.0f}cm fly={fly}s fire={int(fire)} "
+                   f"{model} w={self.spin.omega:.1f}",
                    color=(255, 255, 0))
 
     def _angles(self, pos, self_state):
