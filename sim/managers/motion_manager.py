@@ -16,7 +16,9 @@
     2. 意图在 update 末尾统一清空，下一帧由 KeyboardManager / 预设重新注入。
        归一化不在这里做（归 KeyboardManager）；这里只把 tar_vel 当绝对目标速度用。
 
-预设（KP7 循环）：static / spin_slow / spin_fast / patrol。
+预设（KP7 循环）：static / spin_slow / spin_fast / patrol / orbit。
+定点演示（P 键）额外用到两个开关：set_hold（把一辆底盘钉死）与
+set_aim_target（让仿真替这辆云台"看着"某个目标）。
 """
 from __future__ import annotations
 
@@ -35,7 +37,7 @@ IntentFn = Callable[[MotionSnapshot, float, float], None]
 
 
 class MotionManager:
-    PRESETS = ("static", "spin_slow", "spin_fast", "patrol")
+    PRESETS = ("static", "spin_slow", "spin_fast", "patrol", "orbit")
 
     def __init__(self, registry) -> None:
         self.registry = registry
@@ -45,12 +47,21 @@ class MotionManager:
         self._preset = "static"
         self._patrol_state = weakref.WeakKeyDictionary()
 
+        #: 被钉住的底盘（定点演示的射手）：物理步进直接跳过，位置/朝向一动不动
+        self._frozen = weakref.WeakSet()
+        #: 由仿真代替算法去"看"的云台 -> 目标机器人
+        self._aim_targets = weakref.WeakKeyDictionary()
+
         m = cfg.sim.motion
         self.spin_slow = float(m.spin_slow)
         self.spin_fast = float(m.spin_fast)
         self.patrol_radius = float(m.patrol_radius)
         self.patrol_speed = float(m.patrol_speed)
         self.patrol_radial_gain = float(m.patrol_radial_gain)
+        # orbit 用独立的线速度与最小半径：默认值不写进 yaml（改配置会牵连
+        # config/schema.py 的生成物），需要时用 getattr 兜底。
+        self.orbit_speed = float(getattr(m, "orbit_speed", 1.2))
+        self.orbit_radius_min = float(getattr(m, "orbit_radius_min", 2.0))
 
     # ---------------------------------------------------------- 意图
     def add_intents(self, entity, intents: Iterable[IntentFn]) -> None:
@@ -74,6 +85,36 @@ class MotionManager:
     def set_controlled_getter(self, getter) -> None:
         """注入回调而不是持有 RobotManager：受控车不能被预设驱动。"""
         self._controlled_getter = getter
+
+    # ---------------------------------------------------------- 定点演示
+    def set_hold(self, chassis, on: bool) -> None:
+        """把一辆底盘钉在原地：位置、朝向都不再变化。
+
+        为什么不用"每帧把速度清零"：那样细微的残余速度仍会让它慢慢漂；
+        直接在物理步进里跳过这辆底盘，位置/朝向就是逐位不变的。
+        精准步进时它仍会被 chassis.update_children 推给云台，相机会跟着转。
+        """
+        if chassis is None:
+            return
+        if on:
+            self._frozen.add(chassis)
+            chassis.world_vel[:] = 0.0
+            chassis.world_omg[:] = 0.0
+            self.clear_intents(chassis)
+        else:
+            self._frozen.discard(chassis)
+
+    def is_held(self, chassis) -> bool:
+        return chassis in self._frozen
+
+    def set_aim_target(self, gimbal, target) -> None:
+        """让仿真替这辆云台"看着"目标；传 None 取消。自瞄开着时这条不生效。"""
+        if gimbal is None:
+            return
+        if target is None:
+            self._aim_targets.pop(gimbal, None)
+        else:
+            self._aim_targets[gimbal] = target
 
     # ---------------------------------------------------------- 预设
     def set_preset(self, name=None) -> str:
@@ -126,17 +167,68 @@ class MotionManager:
             v_r = self.patrol_radial_gain * (self.patrol_radius - r_now) * radial_dir
             snapshot.tar_vel[0] += v_t[0] + v_r[0]
             snapshot.tar_vel[1] += v_t[1] + v_r[1]
+            return
+
+        if name == "orbit":
+            # 绕**受控车**转圈（没有受控车就绕自己的起点）。
+            # 和 patrol 的区别：圆心是射手，半径在进入预设的那一刻锁定成"当时的距离"
+            # （下限 orbit_radius_min），之后不再变。于是靶车对射手来说距离近似恒定、
+            # 只有方位在变 —— 这正是"定点打移动靶"要的画面。
+            state = self._patrol_state.get(entity)
+            if state is None:
+                ctrl = self._controlled_getter()
+                if ctrl is not None and ctrl is not entity:
+                    center = np.asarray(ctrl.world_pos[:2], float).copy()
+                else:
+                    center = np.asarray(snapshot.pos[:2], float).copy()
+                rel = np.asarray(snapshot.pos[:2], float) - center
+                dist = float(np.linalg.norm(rel))
+                state = {
+                    "theta": math.atan2(rel[1], rel[0]) if dist > 1e-6 else 0.0,
+                    "center": center,
+                    "radius": max(self.orbit_radius_min, dist),
+                }
+                self._patrol_state[entity] = state
+            theta = state["theta"]
+            center = state["center"]
+            radius = state["radius"]
+            omega = self.orbit_speed / max(radius, 1e-6)
+            state["theta"] += omega * dt
+            v_t = self.orbit_speed * np.array([-math.sin(theta), math.cos(theta)])
+            px, py = snapshot.pos[0], snapshot.pos[1]
+            radial = np.array([px - center[0], py - center[1]])
+            r_now = float(np.linalg.norm(radial))
+            radial_dir = (np.array([math.cos(theta), math.sin(theta)])
+                          if r_now < 1e-9 else radial / r_now)
+            v_r = self.patrol_radial_gain * (radius - r_now) * radial_dir
+            snapshot.tar_vel[0] += v_t[0] + v_r[0]
+            snapshot.tar_vel[1] += v_t[1] + v_r[1]
 
     # ---------------------------------------------------------- 主循环
     def update(self, dt: float, t: float) -> None:
         # 顺序契约：必须先所有 chassis，再所有 gimbal。
         # chassis.update_children 把 gimbal 的位置推好，gimbal 才能做旋转步进。
         for chassis in self.registry.chassis:
-            self._step_physics(chassis, dt, t)
+            if chassis in self._frozen:
+                # 定点演示的射手：跳过物理步进，位置/朝向逐位不变。
+                # 仍然要 update_children，云台的位置还挂在它身上。
+                chassis.world_vel[:] = 0.0
+                chassis.world_omg[:] = 0.0
+            else:
+                self._step_physics(chassis, dt, t)
             chassis.update_children()
 
         for gimbal in self.registry.gimbals:
-            if gimbal.auto_aiming:
+            target = self._aim_targets.get(gimbal)
+            if target is not None and not gimbal.auto_aiming:
+                # 仿真替玩家"看着"目标：自瞄没开时走这条，保证视野不丢。
+                # 自瞄开着就交给算法，两条路径互斥，不会抢同一个云台。
+                point = (target.chassis.world_pos
+                         if hasattr(target, "chassis") else target)
+                vel = (target.chassis.world_vel
+                       if hasattr(target, "chassis") else None)
+                gimbal.aim_at(point, dt, vel)
+            elif gimbal.auto_aiming:
                 gimbal.apply_control(dt)
             else:
                 self._step_gimbal_physics(gimbal, dt, t)
@@ -186,6 +278,8 @@ class MotionManager:
         self._intents.clear()
         self._preset = "static"
         self._patrol_state.clear()
+        self._frozen.clear()
+        self._aim_targets.clear()
 
 
 def _apply_physics_trans(snapshot: MotionSnapshot, dt: float) -> None:

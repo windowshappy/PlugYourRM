@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import math
 from typing import Optional
 
 import numpy as np
@@ -87,6 +88,16 @@ class Gimbal(Rigid):
 
     def set_auto_aiming(self, on: bool) -> None:
         self.auto_aiming = bool(on)
+        # 交接时把目标对齐到"当前姿态"、前馈清零。
+        # 为什么必须做：仿真跟瞄（aim_at）每帧都会写 target_*（含视线角速度前馈），
+        # 一旦切成算法驱动，算法还没算出解的那几帧会拿着这份旧目标/旧前馈去伺服，
+        # 云台就会朝一个已经不存在的位置甩过去，靶车直接甩出视场。
+        self.target_theta = float(self.world_rpy[2])
+        self.target_pitch = float(self.world_rpy[1])
+        self.target_omega = 0.0
+        self.target_alpha = 0.0
+        self.target_pitch_omega = 0.0
+        self.target_pitch_alpha = 0.0
 
     def switch_auto_fire(self) -> None:
         self.set_auto_fire(not self.auto_fire)
@@ -120,7 +131,43 @@ class Gimbal(Rigid):
     def apply_control(self, dt: float) -> None:
         if not self.auto_aiming:
             return
+        self._servo(dt)
 
+    def aim_at(self, world_point, dt: float, world_vel=None) -> None:
+        """仿真侧直接对准一个世界点：把目标角算出来，然后走和自瞄**同一套**伺服。
+
+        为什么需要它：教学演示要"视野始终对着移动的车"。视野是挂在云台上的相机，
+        云台一转相机就跟着转。这条路径不走算法（不需要检测、不需要 ShotSolution），
+        所以靶车一离开视场也不会丢 —— 它是"仿真替你看着"，不是"算法把它跟住了"。
+        因此只在该云台没有开自瞄时使用，避免和算法抢同一个云台。
+
+        world_vel 给的是目标点的世界速度。给它是为了"提前量"：级联 PID 追一个
+        匀速转动的目标必然有滞后（实测 3 m 半径、1.2 m/s 时约 3°），把视线的
+        角速度作为前馈塞进 PID，滞后基本被吃掉。不给就退化成纯反馈。
+        """
+        d = np.asarray(world_point, float) - self.world_pos
+        horiz = float(np.hypot(d[0], d[1]))
+        yaw_t = math.atan2(d[1], d[0])
+        pitch_t = -math.atan2(float(d[2]), max(horiz, 1e-6))
+
+        omega_t = 0.0
+        p_omega_t = 0.0
+        if world_vel is not None:
+            # 数值求导：把点按速度外推一个极小步，看两个角差多少。
+            # 比手推 d(atan2)/dt 稳妥（不用处理 d 竖直为零的奇点）。
+            eps = 1e-4
+            d2 = d + np.asarray(world_vel, float) * eps
+            h2 = float(np.hypot(d2[0], d2[1]))
+            yaw_t2 = math.atan2(d2[1], d2[0])
+            pitch_t2 = -math.atan2(float(d2[2]), max(h2, 1e-6))
+            omega_t = limit_rad(yaw_t2 - yaw_t) / eps
+            p_omega_t = (pitch_t2 - pitch_t) / eps
+
+        self.set_target(yaw_t, omega_t, 0.0, pitch_t, p_omega_t, 0.0)
+        self._servo(dt)
+
+    def _servo(self, dt: float) -> None:
+        """偏航/俯仰两个级联 PID + 角加速度限幅。自瞄和"仿真跟靶"共用这一段。"""
         err_theta = limit_rad(self.target_theta - self.world_rpy[2])
         sp_theta = self.world_rpy[2] + err_theta
         alpha_cmd = self.yaw_pid.update(

@@ -51,6 +51,9 @@ class KeyboardManager:
         #: 最近一次改动车队的动作，渲染层会显示在 CAR 段（诊断"车会不会凭空多一辆"）
         self.last_action = ""
 
+        #: 定点演示（P 键）：射手底盘钉死、靶车绕圈、视野始终对着靶车
+        self.hold_demo = False
+
         # ------------------------------------------------ 键位表（数据，不是逻辑）
         # 平移：键 -> 场地轴单位向量（+x 俯视图向上、+y 向左、+z 向上）
         self.trans_keys = {
@@ -104,6 +107,7 @@ class KeyboardManager:
             pg.K_KP7: self._cycle_preset,
             pg.K_m: self._toggle_curve_panel,
             pg.K_t: self._toggle_traj_panel,
+            pg.K_p: self._toggle_hold_demo,
             pg.K_KP4: self._cycle_curve_preset,
             pg.K_KP5: self._switch_rune_mode,
             pg.K_KP6: self._trigger_rune,
@@ -234,6 +238,9 @@ class KeyboardManager:
             controlled = self.simulator.robot_manager.controlled_robot
             if controlled is not None and controlled in robots:
                 self._note("切换受控车", f"第 {robots.index(controlled) + 1} / {len(robots)} 辆")
+            # 定点演示里换车：钉住的应是新的受控车，云台改看另一辆
+            if self.hold_demo:
+                self._apply_hold_demo()
             return
 
         # F1~F6：造；按住 Shift 是删。F1~F4 对应车，F5/F6 对应前哨/符。
@@ -272,6 +279,10 @@ class KeyboardManager:
         self.simulator.robot_manager.remove_robot(index)
         self._note(f"删除第 {index + 1} 辆",
                    f"剩 {len(self.simulator.robot_manager.robots)} 辆")
+        # 定点演示里删掉的如果正是靶车，云台会对着一个已经不存在的对象，
+        # 重新挑一次靶（场上没别的车就自动补一辆）。
+        if self.hold_demo:
+            self._apply_hold_demo()
 
     def _remove_device(self, entity_type: EntityType) -> None:
         self.simulator.device_manager.remove_device(entity_type)
@@ -306,13 +317,23 @@ class KeyboardManager:
 
     def _toggle_auto_aiming(self) -> None:
         robot = self.simulator.robot_manager.controlled_robot
-        if robot is not None:
-            robot.gimbal.switch_auto_aiming()
+        if robot is None:
+            return
+        robot.gimbal.switch_auto_aiming()
+        state = "开" if robot.gimbal.auto_aiming else "关"
+        if self.hold_demo:
+            # 定点演示里这一下是"交接"：开了就把云台交给算法跟，关了退回仿真跟
+            self._note("定点演示", f"自瞄{state} · "
+                                   + ("算法跟瞄" if robot.gimbal.auto_aiming else "仿真跟瞄"))
+        else:
+            self._note("自瞄", state)
 
     def _toggle_auto_fire(self) -> None:
         robot = self.simulator.robot_manager.controlled_robot
-        if robot is not None:
-            robot.gimbal.switch_auto_fire()
+        if robot is None:
+            return
+        robot.gimbal.switch_auto_fire()
+        self._note("自动开火", "开" if robot.gimbal.auto_fire else "关")
 
     def _toggle_manual_trigger(self) -> None:
         self.simulator.bullet_manager.switch_manual_trigger()
@@ -328,6 +349,58 @@ class KeyboardManager:
         """T：弹道剖面面板开关（画的是当前枪口指向那条弹道）。"""
         visible = self.simulator.render_manager.switch_traj_panel()
         self._note("弹道面板", "开" if visible else "关")
+
+    # ------------------------------------------------------------ 定点演示
+    def _toggle_hold_demo(self) -> None:
+        """P：定点演示 —— 射手不动、靶车绕圈、视野始终对着靶车。"""
+        self.hold_demo = not self.hold_demo
+        if self.hold_demo:
+            self._apply_hold_demo()
+        else:
+            sim = self.simulator
+            for robot in sim.robot_manager.robots:
+                sim.motion_manager.set_hold(robot.chassis, False)
+                sim.motion_manager.set_aim_target(robot.gimbal, None)
+            sim.motion_manager.set_preset("static")
+            self._note("定点演示", "关（恢复自由驾驶）")
+
+    def _apply_hold_demo(self) -> None:
+        """把"定点演示"的三个条件落到场上：钉住射手、靶车绕圈、云台看靶。
+
+        这三个动作必须一起做，少一个画面就不对：
+            · 只钉射手，靶车还是 static -> 静止靶，看不出跟瞄；
+            · 只让靶车动，射手没钉 -> 一按方向键自己也走了；
+            · 云台没人管 -> 靶车转出视场，相机拍不到它。
+        """
+        sim = self.simulator
+        robot = sim.robot_manager.controlled_robot
+        if robot is None:
+            self.hold_demo = False
+            self._note("定点演示", "先按 F1/F2 造一辆车")
+            return
+
+        mm = sim.motion_manager
+        # 1) 射手钉死（换车以后要重新钉新的那辆，旧的解钉）
+        for other in sim.robot_manager.robots:
+            mm.set_hold(other.chassis, other is robot)
+            mm.set_aim_target(other.gimbal, None)
+        mm.set_hold(robot.chassis, True)
+
+        # 2) 场上没有靶车就造一辆在 3 m 处（用户不用先按 F2）
+        target = next((r for r in sim.robot_manager.robots if r is not robot), None)
+        if target is None:
+            sim.robot_manager.add_robot("infantry",
+                                        np.array([3.0, 0.0, 0.0]), np.zeros(3))
+            target = sim.robot_manager.robots[-1]
+
+        # 3) 靶车绕射手转圈
+        mm.set_preset("orbit")
+
+        # 4) 云台看靶：自瞄关着时由仿真直接对准，开了就让算法跟（互斥）
+        mm.set_aim_target(robot.gimbal, target)
+
+        how = "算法跟瞄（KP9 已开）" if robot.gimbal.auto_aiming else "仿真跟瞄"
+        self._note("定点演示", f"射手锁定 · 靶车绕圈 · {how}")
 
     def _cycle_curve_preset(self) -> None:
         self.simulator.render_manager.cycle_curve_preset()
