@@ -40,7 +40,9 @@ def _load_font(size: int):
 def select():
     """显示选择界面，返回 (tracker_name, pose_solver_name)；ESC / 关窗口返回 None。"""
     screen = pg.display.set_mode((WIDTH, HEIGHT))
-    pg.display.set_caption("PlugYourRM — 选择实现")
+    # 标题栏故意用纯 ASCII：WSLg 的窗口标题由 Windows 侧绘制，
+    # 中文字形在标题栏里会变成一排"□□□□"，看起来像程序坏了。
+    pg.display.set_caption("PlugYourRM - Scheme Select")
 
     items = [(title, reg.items()) for title, reg in COLUMNS]
     cursor = [0, 0]
