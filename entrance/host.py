@@ -45,6 +45,9 @@ def run() -> int:
 
     _say("初始化 pygame…")
     pg.init()
+    # 显式关掉 SDL 的按键重复（默认就是关的，写出来是为了防止以后有人打开它：
+    # 造车/切换这类一次性动作一旦被"按住重复"触发，表现就是"车无限多出来"）。
+    pg.key.set_repeat(0)
     _say(f"显示驱动 {pg.display.get_driver()}，"
          f"桌面 {pg.display.Info().current_w}x{pg.display.Info().current_h}")
 

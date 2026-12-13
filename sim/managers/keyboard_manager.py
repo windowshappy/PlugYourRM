@@ -108,6 +108,21 @@ class KeyboardManager:
             pg.K_KP6: self._trigger_rune,
         }
 
+        # ------------------------------------------------ 按住不放的自动重复
+        # 为什么需要：WSLg 的窗口是 Windows 侧的一个远程窗口，按住键时
+        # **Windows 自己的自动重复**会把同一个键以每秒几十次的速度转发进 X，
+        # 而 SDL 的 set_repeat 管不到这一层（它只控制 SDL 自己造不造重复事件）。
+        # 后果：按住 `1` 会在一瞬间连续切换几十次受控车——相机疯狂跳，看起来
+        # 就像"车一直在多出来"；按住 F1 更直接，一秒钟能造出几十辆。
+        #
+        # 判据：同一个键上一次 KEYDOWN 到现在不到 REPEAT_GAP_MS，就认定这次是
+        # 自动重复，直接丢掉。人手指连按不可能快过 400 ms，而系统重复间隔通常
+        # 是 30~50 ms，两边分得很开。
+        # 反过来，如果两次 KEYDOWN 的间隔超过这个值，说明中间断过（KEYUP 丢了，
+        # 或者用户真的又按了一次），按"新的一次按下"处理，避免按键被永久卡死。
+        self.REPEAT_GAP_MS = 400
+        self._down_at = {}   # key -> 上一次收到 KEYDOWN 的时刻（毫秒）
+
     # ------------------------------------------------------------ 事件
     def handle_event(self, event) -> None:
         """每个 KEYDOWN / KEYUP / 窗口事件调一次。退出与 QUIT 归 Runner，这里不管。"""
@@ -115,14 +130,23 @@ class KeyboardManager:
             # 失焦时操作系统不发 KEYUP：残留的按键会持续注入意图（车一直走）。
             # 清空 pressed_keys，下一帧起 apply_intents 不再产生任何意图。
             self.pressed_keys.clear()
+            self._down_at.clear()
             return
         if event.type == pg.KEYDOWN:
+            now = pg.time.get_ticks()
+            prev = self._down_at.get(event.key)
+            self._down_at[event.key] = now
+            # 系统自动重复：这个键还按着，间隔又短 -> 不是新的"按下"，丢掉。
+            if prev is not None and (now - prev) < self.REPEAT_GAP_MS \
+                    and event.key in self.pressed_keys:
+                return
             self.pressed_keys.add(event.key)
             # 把事件自带的修饰键状态一起传下去：Shift 决定 F 键是"造"还是"删"。
             # 读 event.mod 而不是自己记 Shift 按没按过，就不存在修饰键粘住的问题。
             self.handle_single_key(event.key, getattr(event, "mod", 0))
         elif event.type == pg.KEYUP:
             self.pressed_keys.discard(event.key)
+            self._down_at.pop(event.key, None)
 
     # ------------------------------------------------------------ 意图
     def apply_intents(self) -> None:
@@ -200,6 +224,11 @@ class KeyboardManager:
         # 1：切换受控车。整个键位表里，这个键只有这一种语义。
         if key == pg.K_1:
             robots = self.simulator.robot_manager.robots
+            if len(robots) <= 1:
+                # 只有一辆（或没有）时，"切换"在画面上什么都不会变，
+                # 很容易被误读成"按了没反应/又冒出一辆"。这里明说一句。
+                self._note("切换受控车", f"场上只有 {len(robots)} 辆，没有可切换的对象")
+                return
             self.simulator.robot_manager.switch_control_robot()
             controlled = self.simulator.robot_manager.controlled_robot
             if controlled is not None and controlled in robots:
@@ -256,7 +285,8 @@ class KeyboardManager:
         "刚才发生的是创建还是切换"，不用靠猜。同时打一份到终端。
         """
         self.last_action = f"{action}" + (f" · {detail}" if detail else "")
-        print(f"[Keyboard] {self.last_action}")
+        # flush：stdout 重定向到文件时默认是块缓冲，出问题翻日志会一行都没有。
+        print(f"[Keyboard] {self.last_action}", flush=True)
 
     # ------------------------------------------------------------ 特殊动作
     def _reset(self) -> None:
