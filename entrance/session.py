@@ -5,8 +5,9 @@
 """
 from __future__ import annotations
 
-import sys
 import traceback
+
+from core.log import error
 
 
 class Session:
@@ -34,8 +35,8 @@ class Session:
         try:
             return self._loop(pipeline, sim_comm)
         except Exception:
-            print("[Session] 本局异常退出：\n" + traceback.format_exc(),
-                  file=sys.stderr)
+            # 这里必须留在终端上：它意味着"这一局跑不下去了"，不是普通日志
+            error("[Session] 本局异常退出：\n" + traceback.format_exc())
             return 1
         finally:
             custom.shutdown()

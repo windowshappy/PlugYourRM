@@ -3,21 +3,24 @@
 
 顺手做一层启动自检并打印阶段标记：这个项目最常见的"启动后没界面"
 不是程序崩了，而是显示链路（WSLg / DISPLAY）或字体加载卡住，
-两者都不报错、只表现为"什么都没出现"。有了这几个标记和一行环境摘要，
-看一眼终端就知道卡在哪一步。
+两者都不报错、只表现为"什么都没出现"。
+
+这些标记默认不打印（终端刷屏会盖住真正的报错）；要排查启动问题就：
+    PYR_DEBUG=1 ./run.sh
 """
 import os
-import sys
 
 import pygame as pg
+
+from core.log import error, log
 
 from entrance.selector import select
 from entrance.session import Session
 
 
 def _say(msg: str) -> None:
-    """启动标记统一走 stderr 并立即刷出，重定向到日志时也不会丢。"""
-    print(f"[启动] {msg}", file=sys.stderr, flush=True)
+    """启动标记：只在 PYR_DEBUG=1 时输出。"""
+    log(f"[启动] {msg}")
 
 
 def _report_env() -> None:
@@ -59,7 +62,7 @@ def run() -> int:
             Session(*choice).run()
     except Exception:
         import traceback
-        print("[启动] 异常退出：\n" + traceback.format_exc(), file=sys.stderr, flush=True)
+        error("[启动] 异常退出：\n" + traceback.format_exc())
         return 1
     finally:
         pg.quit()

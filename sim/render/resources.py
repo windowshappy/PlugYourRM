@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import glob
 import os
-import sys
 from pathlib import Path
 
 import pygame as pg
+
+from core.log import error
 
 _CJK_FONT_CANDIDATES = ("microsoftyahei", "msyh", "simhei", "simsun", "dengxian",
                         "notosanscjksc", "notosanssc", "wenquanyizenhei",
@@ -112,13 +113,12 @@ def load_cjk_font(size):
 
     if not _warned_no_font:
         _warned_no_font = True
-        print("[resources] 没找到能显示中文的字体，界面中文会变成方块。\n"
+        error("[resources] 没找到能显示中文的字体，界面中文会变成方块。\n"
               "  WSL：把一份中文字体拷到 Linux 本地盘（不要放 /mnt/c，9p 读大字体文件会卡死）：\n"
               "    mkdir -p ~/.local/share/fonts/plugyourrm && \\\n"
               "    cp /mnt/c/Windows/Fonts/simhei.ttf ~/.local/share/fonts/plugyourrm/\n"
               "  Linux：sudo apt install fonts-noto-cjk\n"
-              "  或设置环境变量 PLUGYOURRM_FONT=/path/to/font.ttf",
-              file=sys.stderr)
+              "  或设置环境变量 PLUGYOURRM_FONT=/path/to/font.ttf")
     return pg.font.Font(None, size)
 
 

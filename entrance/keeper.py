@@ -9,7 +9,6 @@ keeper 只做一件事：按 target_fps 叫 pipeline.tick()。它不订阅 sys_b
 """
 from __future__ import annotations
 
-import sys
 import threading
 import time
 import traceback
@@ -18,6 +17,7 @@ from typing import Optional
 from config import cfg
 from core.bus import sys_bus
 from core.bus.messages import SysMessages
+from core.log import error
 
 
 class Keeper:
@@ -78,8 +78,7 @@ class Keeper:
             return
         self._death_reported = True
         tb = traceback.format_exc()
-        print("[Keeper] 设备线程因异常退出，解算与跟踪已停止", tb,
-              file=sys.stderr)
+        error("[Keeper] 设备线程因异常退出，解算与跟踪已停止\n" + tb)
 
     def thread_shut_down(self, timeout: float = 5.0) -> None:
         self._stop = True

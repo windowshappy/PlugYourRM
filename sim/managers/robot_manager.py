@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from core.entities.property.entity_types import EntityType, RegistryType
+from core.log import log
 from core.entities.rigids.robot import Robot
 
 
@@ -36,7 +37,7 @@ class RobotManager:
 
     def remove_robot(self, robot_id):
         if not (0 <= robot_id < len(self.robots)):
-            print(f"[RobotManager] robot index {robot_id} out of range")
+            log(f"[RobotManager] robot index {robot_id} out of range")
             return
         robot = self.robots[robot_id]
         self.registry.remove(robot.chassis)

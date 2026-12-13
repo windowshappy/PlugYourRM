@@ -31,8 +31,14 @@ pip install -e .
 ### 运行
 
 ```bash
-python main.py
+python main.py          # 直接跑
+bash run.sh             # 推荐：默认安静启动，终端一行日志都不打
+bash run.sh --verbose   # 想在终端看日志（等价 PYR_DEBUG=1 python main.py）
+bash run.sh --log       # 打印日志文件路径（安静模式也一直在写）
 ```
+
+> 终端默认是干净的：启动标记、造车/切车动作都不打印，只有真正的异常才会出现在 stderr。
+> 排查"启动后没界面"这类问题时用 `PYR_DEBUG=1`，`[启动] DISPLAY=… / 显示驱动 …` 这些标记就回来了。
 
 ### 你会看到
 

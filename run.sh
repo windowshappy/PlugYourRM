@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# 一键启动 PlugYourRM（带启动自检）
+# 一键启动 PlugYourRM
 #
-# 为什么要有这个脚本：直接 `python3 main.py` 出问题时，终端里往往什么都看不到。
-# 这里会把"显示环境 -> 加载实现 -> 初始化 pygame -> 选界面"每一步都打一行标记，
-# 并且同时写一份日志，出问题时把日志发出来就能定位。
-#
-# 用法：
-#   bash run.sh          # 正常启动
-#   bash run.sh --log    # 只打印日志路径
+# 默认"安静启动"：终端里一行日志都不打（程序自己的日志默认也是关的），
+# 但所有输出仍然写进下面这个文件，出问题时直接发它就行：
+#     bash run.sh --log        # 打印日志文件路径
+#     bash run.sh --verbose    # 终端里跟着滚动（等价 PYR_DEBUG=1 bash run.sh）
 set -o pipefail
 
 cd "$(dirname "$0")" || exit 1
@@ -20,9 +17,11 @@ if [ "$1" = "--log" ]; then
   exit 0
 fi
 
-echo "日志：$LOG"
-echo "----------------------------------------"
-python3 main.py 2>&1 | tee "$LOG"
-code=${PIPESTATUS[0]}
-echo "----------------------------------------"
-echo "退出码：$code（日志已保存到 $LOG）"
+if [ "$1" = "--verbose" ] || [ "${PYR_DEBUG:-}" = "1" ]; then
+  python3 main.py 2>&1 | tee "$LOG"
+  exit "${PIPESTATUS[0]}"
+fi
+
+# 安静模式：只落盘，不回显
+python3 main.py > "$LOG" 2>&1
+exit $?

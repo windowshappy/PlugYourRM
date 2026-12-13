@@ -36,6 +36,7 @@ import numpy as np
 
 from core.entities.property.entity_types import EntityType
 from core.entities.property.motion import Motion, MotionConfig
+from core.log import log
 import pygame as pg
 
 
@@ -300,11 +301,10 @@ class KeyboardManager:
 
         为什么要有：主视图是跟随视角，切车时相机跟着跳，"多了一辆"和"相机换了个
         跟拍对象"在画面上长得一模一样。把它写到 last_action，界面上就能直接看到
-        "刚才发生的是创建还是切换"，不用靠猜。同时打一份到终端。
+        "刚才发生的是创建还是切换"，不用靠猜。终端只在 PYR_DEBUG=1 时打一份。
         """
         self.last_action = f"{action}" + (f" · {detail}" if detail else "")
-        # flush：stdout 重定向到文件时默认是块缓冲，出问题翻日志会一行都没有。
-        print(f"[Keyboard] {self.last_action}", flush=True)
+        log(f"[Keyboard] {self.last_action}")
 
     # ------------------------------------------------------------ 特殊动作
     def _reset(self) -> None:
