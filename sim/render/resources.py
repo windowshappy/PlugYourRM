@@ -15,20 +15,34 @@ _CJK_FONT_CANDIDATES = ("microsoftyahei", "msyh", "simhei", "simsun", "dengxian"
 
 #: 直接按路径找：pygame 枚举系统字体在某些环境（WSL / 精简容器）会超时，
 #: 而 WSL 能直接读 Windows 的字体，不必另装。
+#: **Linux 本地盘的文件排在前面，/mnt/c 垫在最后**：9p 读大字体文件会卡死，
+#: 只有本地真找不到中文字体时才值得冒这个险。
 _CJK_FONT_PATHS = (
-    "/mnt/c/Windows/Fonts/msyh.ttc",
-    "/mnt/c/Windows/Fonts/simhei.ttf",
-    "/mnt/c/Windows/Fonts/simsun.ttc",
     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/arphic/uming.ttc",
     "/usr/share/fonts/opentype/source-han-sans/SourceHanSansSC-Regular.otf",
+    "/mnt/c/Windows/Fonts/simhei.ttf",
+    "/mnt/c/Windows/Fonts/msyh.ttc",
+    "/mnt/c/Windows/Fonts/simsun.ttc",
 )
 
 _FONT_SUFFIXES = (".ttf", ".ttc", ".otf")
 _assets_fonts = Path(__file__).resolve().parents[2] / "assets" / "fonts"
+
+#: 用户本机字体目录（WSL 里**必须**先于 /mnt/c 用）。
+#: 原因：/mnt/c 是 9p 文件系统，跨到 Windows 侧读一个 19 MB 的 msyh.ttc
+#: 会卡在 p9_client_rpc 上，实测能僵住十几秒甚至更久——表现就是
+#: "程序启动了但界面一直不出现"（进程 D 状态，窗口还没建）。
+#: 把字体拷一份到 Linux 本地盘，读盘是毫秒级，问题彻底消失。
+_LOCAL_FONT_DIRS = (
+    Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+    / "fonts" / "plugyourrm",
+    Path.home() / ".fonts",
+    Path.home() / ".local" / "share" / "fonts",
+)
 
 _cjk_path_checked = False
 _cjk_path = None
@@ -99,7 +113,9 @@ def load_cjk_font(size):
     if not _warned_no_font:
         _warned_no_font = True
         print("[resources] 没找到能显示中文的字体，界面中文会变成方块。\n"
-              "  WSL：确认 /mnt/c/Windows/Fonts/msyh.ttc 可读\n"
+              "  WSL：把一份中文字体拷到 Linux 本地盘（不要放 /mnt/c，9p 读大字体文件会卡死）：\n"
+              "    mkdir -p ~/.local/share/fonts/plugyourrm && \\\n"
+              "    cp /mnt/c/Windows/Fonts/simhei.ttf ~/.local/share/fonts/plugyourrm/\n"
               "  Linux：sudo apt install fonts-noto-cjk\n"
               "  或设置环境变量 PLUGYOURRM_FONT=/path/to/font.ttf",
               file=sys.stderr)
@@ -127,8 +143,9 @@ def _find_cjk_font_path():
 def _cjk_file_candidates():
     """按优先级给出候选字体文件路径。
 
-    顺序 = 用户显式指定 > 仓库自带 > 系统常见位置。
-    仓库自带排第二，是为了让"拷进 assets/fonts 就能用"这个承诺成立。
+    顺序 = 用户显式指定 > 仓库自带 > 用户本机目录 > 系统常见位置。
+    仓库自带排第二，是为了让"拷进 assets/fonts 就能用"这个承诺成立；
+    本机目录排在 /mnt/c 之前、且 WSL 里**直接不给** /mnt/c 候选，见 _CJK_FONT_PATHS。
     """
     env = os.environ.get("PLUGYOURRM_FONT")
     if env:
@@ -137,7 +154,31 @@ def _cjk_file_candidates():
         for path in sorted(_assets_fonts.iterdir()):
             if path.suffix.lower() in _FONT_SUFFIXES:
                 yield str(path)
-    yield from _CJK_FONT_PATHS
+    for directory in _LOCAL_FONT_DIRS:
+        if directory.is_dir():
+            for path in sorted(directory.iterdir()):
+                if path.is_file() and path.suffix.lower() in _FONT_SUFFIXES:
+                    yield str(path)
+    in_wsl = _running_in_wsl()
+    for path in _CJK_FONT_PATHS:
+        if in_wsl and path.startswith("/mnt/c/"):
+            continue          # 9p 上读字体会卡死，WSL 里一律不碰
+        yield path
+
+
+def _running_in_wsl() -> bool:
+    """是不是 WSL？决定要不要冒险读 /mnt/c 上的字体。
+
+    为什么要问这个：/mnt/c 走 9p 文件系统，读一个 19 MB 的 msyh.ttc 会卡在
+    p9_client_rpc 上（内核 D 状态，信号都打断不了），表现为
+    "程序启动了但界面永远不出来"，而且不给任何报错——极难排查。
+    所以 WSL 里宁可退回默认字体（中文变方块，控制台有明确提示），也不去碰它。
+    """
+    try:
+        with open("/proc/version", "r", encoding="utf-8", errors="ignore") as f:
+            return "microsoft" in f.read().lower()
+    except OSError:
+        return False
 
 
 def _cjk_capable(path, size=24):
