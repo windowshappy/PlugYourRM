@@ -159,6 +159,12 @@ class KeyboardManager:
         robot = self.simulator.robot_manager.controlled_robot
         if robot is None:
             return
+        # 定点演示：方向盘交给"被打的那辆车"。
+        # 受控车（射手）不接管键盘 —— 它是被钉住的观察者，相机和方案都看它。
+        # 这样"按 P 之后方向键开谁"就不再含糊：开的是靶车。
+        hand = self.simulator.robot_manager.hand_driven
+        if self.hold_demo and hand is not None and hand is not robot:
+            robot = hand
         chassis = robot.chassis
         gimbal = robot.gimbal
         mm = self.simulator.motion_manager
@@ -303,6 +309,10 @@ class KeyboardManager:
     # ------------------------------------------------------------ 特殊动作
     def _reset(self) -> None:
         """R：软重置（由 Simulator 统一调度各管理器）。"""
+        # 定点演示是入场状态，不属于"场上谁的物理"，所以要在这里自己收干净，
+        # 不然 R 之后射手还是钉着的、方向键还在开那辆已经不存在的靶车。
+        self.hold_demo = False
+        self.simulator.robot_manager.hand_driven = None
         self.simulator.reset()
 
     def _instant_stop(self) -> None:
@@ -327,7 +337,6 @@ class KeyboardManager:
                                    + ("算法跟瞄" if robot.gimbal.auto_aiming else "仿真跟瞄"))
         else:
             self._note("自瞄", state)
-
     def _toggle_auto_fire(self) -> None:
         robot = self.simulator.robot_manager.controlled_robot
         if robot is None:
@@ -352,7 +361,7 @@ class KeyboardManager:
 
     # ------------------------------------------------------------ 定点演示
     def _toggle_hold_demo(self) -> None:
-        """P：定点演示 —— 射手不动、靶车绕圈、视野始终对着靶车。"""
+        """P：定点演示 —— 射手不动、靶车由你用方向键开、射手的视野始终对着它。"""
         self.hold_demo = not self.hold_demo
         if self.hold_demo:
             self._apply_hold_demo()
@@ -361,16 +370,17 @@ class KeyboardManager:
             for robot in sim.robot_manager.robots:
                 sim.motion_manager.set_hold(robot.chassis, False)
                 sim.motion_manager.set_aim_target(robot.gimbal, None)
+            sim.robot_manager.hand_driven = None
             sim.motion_manager.set_preset("static")
-            self._note("定点演示", "关（恢复自由驾驶）")
+            self._note("定点演示", "关（方向键重新开射手）")
 
     def _apply_hold_demo(self) -> None:
-        """把"定点演示"的三个条件落到场上：钉住射手、靶车绕圈、云台看靶。
+        """把"定点演示"的三个条件落到场上：钉住射手、把方向盘交给靶车、云台看靶。
 
         这三个动作必须一起做，少一个画面就不对：
-            · 只钉射手，靶车还是 static -> 静止靶，看不出跟瞄；
-            · 只让靶车动，射手没钉 -> 一按方向键自己也走了；
-            · 云台没人管 -> 靶车转出视场，相机拍不到它。
+            · 只钉射手，靶车没人开 -> 静止靶，看不出跟瞄；
+            · 只交出方向盘，射手没钉 -> 一按方向键自己也被推着走；
+            · 云台没人管 -> 靶车开出视场，相机就拍不到它了。
         """
         sim = self.simulator
         robot = sim.robot_manager.controlled_robot
@@ -393,14 +403,15 @@ class KeyboardManager:
                                         np.array([3.0, 0.0, 0.0]), np.zeros(3))
             target = sim.robot_manager.robots[-1]
 
-        # 3) 靶车绕射手转圈
-        mm.set_preset("orbit")
+        # 3) 方向盘交给靶车：键盘意图打到它身上，预设保持 static 别抢
+        sim.robot_manager.hand_driven = target
+        mm.set_preset("static")
 
         # 4) 云台看靶：自瞄关着时由仿真直接对准，开了就让算法跟（互斥）
         mm.set_aim_target(robot.gimbal, target)
 
-        how = "算法跟瞄（KP9 已开）" if robot.gimbal.auto_aiming else "仿真跟瞄"
-        self._note("定点演示", f"射手锁定 · 靶车绕圈 · {how}")
+        # 跟瞄方式同时在 HUD 的 HAND 段显示，这里只留最短的一句，避免 最近动作 折行
+        self._note("定点演示", "射手锁定 · 方向键开靶车")
 
     def _cycle_curve_preset(self) -> None:
         self.simulator.render_manager.cycle_curve_preset()

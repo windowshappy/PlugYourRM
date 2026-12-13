@@ -28,7 +28,7 @@ class InfoPanel:
 
     # ---------------------------------------------------------------- 主入口
     def draw(self, robots, outpost, rune, obs, pred, stats, draw_texts,
-             controlled=None, frame_label=None, status=None):
+             controlled=None, frame_label=None, status=None, hand=None):
         vp = self.viewport
         rect = vp.info_rect
         c = self.resources.c
@@ -37,7 +37,7 @@ class InfoPanel:
         pg.draw.rect(vp.screen, _BORDER, rect, 2)
 
         rows = self._build_rows(robots, outpost, rune, obs, pred, stats, draw_texts,
-                                controlled, frame_label, status)
+                                controlled, frame_label, status, hand)
         font, lines_per_row, col_count, title_height, label_width, col_width, line_height = \
             self._layout(rows, rect)
 
@@ -47,7 +47,7 @@ class InfoPanel:
 
     # ---------------------------------------------------------------- 行构建
     def _build_rows(self, robots, outpost, rune, obs, pred, stats, draw_texts,
-                    controlled=None, frame_label=None, status=None):
+                    controlled=None, frame_label=None, status=None, hand=None):
         c = self.resources.c
         rows = []
 
@@ -65,14 +65,20 @@ class InfoPanel:
         # CAR 段：把"车到底在哪、朝哪、走多快"变成可读数字。
         # 主视图是跟随视角（车恒在画面中心），光看图判断不了位移，
         # 所以这三个数才是判断"按 ↑ 有没有朝前走"的客观依据。
-        if controlled is not None:
-            chassis = controlled.chassis
+        #
+        # 定点演示里方向键开的是另一辆车（靶车），这时数字就显示那辆 ——
+        # 否则会变成"按了方向键但 CAR 里的位置一动不动"的假故障。
+        # 为什么不做成单独一段：多出来的行会把面板挤成两列、文字开始折行，更难读。
+        drive = hand if (hand is not None and hand is not controlled) else controlled
+        if drive is not None:
+            chassis = drive.chassis
             pos = np.asarray(chassis.world_pos, float)
             header("CAR")
             # 车队规模 + 现在控的是第几辆：按 1 只该改右边的序号，左边总数不该变。
             # 把这两个数摆出来，"到底是不是凭空多了一辆"就不用靠感觉猜了。
-            idx = robots.index(controlled) + 1 if controlled in robots else 0
-            kv("车队", f"第 {idx} / {len(robots)} 辆", c.observation)
+            idx = robots.index(drive) + 1 if drive in robots else 0
+            tag = "（手控）" if drive is not controlled else ""
+            kv("车队", f"第 {idx} / {len(robots)} 辆{tag}", c.observation)
             kv("位置", f"({pos[0]:+.2f}, {pos[1]:+.2f})")
             # 偏航用度显示：弧度对人没有直觉，而"转了多少度"是能立刻验证的
             kv("朝向", f"{np.degrees(chassis.world_rpy[2]):+.1f}°")

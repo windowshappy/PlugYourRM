@@ -76,7 +76,8 @@ class RenderManager:
             label = "车头系" if self.keyboard_manager.trans_frame == "body" else "场地系"
             status = self.keyboard_manager.last_action or None
         self.info_panel.draw(robots, outpost, rune, obs, pred, stats, texts,
-                             controlled, label, status)
+                             controlled, label, status,
+                             self.robot_manager.hand_driven)
         if self.curve_panel.visible:
             self.curve_panel.draw()
 

@@ -19,6 +19,9 @@ class RobotManager:
         self.registry = registry
         self.robots = []
         self.controlled_robot = None
+        #: 定点演示里"方向盘交给它"的那辆车（被打的靶车，由键盘直接开）。
+        #: 和 controlled_robot 分开：受控车决定相机/方案看谁，手控车决定方向键开谁。
+        self.hand_driven = None
 
     # ---------------------------------------------------------- 增删
     def add_robot(self, entity_type, chassis_pos=None, chassis_rpy=None,
@@ -57,6 +60,7 @@ class RobotManager:
     # ---------------------------------------------------------- 复位
     def reset(self):
         """软重置：清状态，不复位选择（controlled 指向保持不变）。"""
+        self.hand_driven = None
         for robot in self.robots:
             robot.health.reset()
             robot.gimbal.set_auto_aiming(False)
