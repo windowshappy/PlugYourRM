@@ -57,6 +57,22 @@ python3 tools/moving_check.py --speed 1.5             # 匀速直线靶：--spee
 python3 tools/moving_check.py --speed 1.5 --frame W   # 顺带验证 W 系分支
 ```
 
+**弹道**（这是"为什么直瞄打不中"的答案）：
+
+主视图是俯视的，弹道在俯视图里永远是直线，下坠根本看不见。按 `T` 打开**弹道剖面面板**，
+它换成"距离-高度"侧视图：从枪口沿当前云台指向预演一条弹道，画出抛物线、水平的直瞄
+参考线、落点十字，以及"最近的靶在那个距离上，直瞄会低多少厘米"。
+
+```bash
+python3 tools/ballistic_check.py        # 弹道表：3/4/6/8/10 m 的飞行时间、下坠、需要的抬枪角
+python3 tools/traj_preview.py --out /tmp/traj.png   # 不开窗口，把带弹道面板的一帧存成 PNG
+```
+
+17mm、25 m/s、枪口 25 cm 高，枪口平着打只飞得到 5.5 m；3 m 处已经掉 7.4 cm，
+而装甲板只有 10 cm 高 —— 所以不抬枪必脱靶。弹道模型（重力 + 二次阻力）只写了一份
+（`core/algorithms/math/ballistics.py`），弹丸实体、面板预演、评测脚本共用它，
+`ballistic_check.py` 会逐点核对"预演曲线"和"真实子弹"是否完全重合。
+
 ### 常用按键
 
 | 键                   | 功能                                     |
@@ -72,6 +88,7 @@ python3 tools/moving_check.py --speed 1.5 --frame W   # 顺带验证 W 系分支
 | `KP9` / `KP8`    | 自动瞄准 / 自动开火                      |
 | `KP0`              | 手动连发（不受自瞄约束，试弹道用）       |
 | `M` / `KP4`      | 曲线面板开关 / 切换预设                  |
+| `T`                | 弹道剖面面板开关（距离-高度侧的抛物线）  |
 | `R` / `Space`    | 复位 / 急停                              |
 | `ESC`              | 退出当前局，回到选择界面                 |
 

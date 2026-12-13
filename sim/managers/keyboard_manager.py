@@ -103,6 +103,7 @@ class KeyboardManager:
             pg.K_KP0: self._toggle_manual_trigger,
             pg.K_KP7: self._cycle_preset,
             pg.K_m: self._toggle_curve_panel,
+            pg.K_t: self._toggle_traj_panel,
             pg.K_KP4: self._cycle_curve_preset,
             pg.K_KP5: self._switch_rune_mode,
             pg.K_KP6: self._trigger_rune,
@@ -322,6 +323,11 @@ class KeyboardManager:
 
     def _toggle_curve_panel(self) -> None:
         self.simulator.render_manager.switch_curve_panel()
+
+    def _toggle_traj_panel(self) -> None:
+        """T：弹道剖面面板开关（画的是当前枪口指向那条弹道）。"""
+        visible = self.simulator.render_manager.switch_traj_panel()
+        self._note("弹道面板", "开" if visible else "关")
 
     def _cycle_curve_preset(self) -> None:
         self.simulator.render_manager.cycle_curve_preset()

@@ -15,6 +15,7 @@ from sim.render.curve_panel import CurvePanel
 from sim.render.info_panel import InfoPanel
 from sim.render.main_view import MainView
 from sim.render.resources import Resources
+from sim.render.traj_panel import TrajPanel
 from sim.render.viewport import Viewport
 
 
@@ -38,6 +39,8 @@ class RenderManager:
         self.camera_view = CameraView(self.viewport, self.resources, frame)
         self.info_panel = InfoPanel(self.viewport, self.resources)
         self.curve_panel = CurvePanel(self.viewport, self.resources)
+        # 弹道剖面：俯视图看不见下坠，这块面板换成"距离-高度"侧视，把抛物线画出来
+        self.traj_panel = TrajPanel(self.viewport, self.resources)
 
         self._probe = {"snapshot": 0.0, "fill": 0.0, "main": 0.0,
                        "camera": 0.0, "info": 0.0, "curve": 0.0}
@@ -59,6 +62,9 @@ class RenderManager:
         rune = self.device_manager.rune
 
         self.main_view.draw(robots, controlled, outpost, rune, bullets, obs, pred)
+        # 弹道面板画在主视图区域内，必须在 main_view 之后、camera_view 之前
+        if self.traj_panel.visible:
+            self.traj_panel.draw(controlled, bullets, robots)
         self.camera_view.draw(robots, controlled, outpost, rune, bullets, obs, pred)
 
         # 平移参照是"输入语义"，只有 KeyboardManager 知道；渲染只是把它显示出来。
@@ -81,9 +87,14 @@ class RenderManager:
         self.camera_view.reset()
         self.info_panel.reset()
         self.curve_panel.reset()
+        self.traj_panel.reset()
 
     def switch_curve_panel(self):
         return self.curve_panel.switch_visible()
 
     def cycle_curve_preset(self):
         return self.curve_panel.cycle_preset()
+
+    def switch_traj_panel(self):
+        """T：弹道剖面面板开关。"""
+        return self.traj_panel.switch_visible()
