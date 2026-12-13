@@ -46,6 +46,7 @@ class Session:
         from sim.simulator import Simulator
         from sim.managers.keyboard_manager import KeyboardManager
         from entrance.keeper import Keeper
+        from entrance.input_echo import InputEcho
 
         pg.display.set_caption(f"PlugYourRM - {self.tracker_name}")
 
@@ -54,11 +55,15 @@ class Session:
         simulator.render_manager.keyboard_manager = keyboard_manager
         keeper = Keeper(tick=pipeline.tick, reset=pipeline.reset)
         keeper.run()
+        # 输入回显：把"焦点 / 最近按键"画在屏幕上。游戏里最容易出现的困惑是
+        # "按方向键没动" —— 十有八九不是输入链路坏了，而是场上还没有车。
+        echo = InputEcho()
 
         running = True
         try:
             while running:
                 for event in pg.event.get():
+                    echo.note(event)
                     if event.type == pg.QUIT:
                         running = False
                         break
@@ -68,6 +73,13 @@ class Session:
                     keyboard_manager.handle_event(event)
                 keyboard_manager.apply_intents()
                 simulator.run()
+
+                # 场上没车时明确告诉用户怎么造车：光看画面是看不出来的
+                hint = None
+                if simulator.robot_manager.controlled_robot is None:
+                    hint = ("还没有车 —— 按 F1 英雄 / F2 步兵 / F3 哨兵 造一辆；"
+                            "Shift+F1~F4 删除，1 切换受控车")
+                echo.draw(pg.display.get_surface(), hint=hint)
                 pg.display.flip()
         finally:
             keeper.thread_shut_down()

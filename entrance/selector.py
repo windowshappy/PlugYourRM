@@ -12,6 +12,7 @@ from config import cfg
 from core.interfaces.pose_solver import PoseSolver
 from core.interfaces.tracker import Tracker
 from sim.render.resources import load_cjk_font
+from entrance.input_echo import InputEcho
 
 WIDTH = cfg.ui.screen_width
 HEIGHT = cfg.ui.screen_height
@@ -55,9 +56,14 @@ def select():
     desc_font = _load_font(16)
     hint_font = _load_font(18)
     clock = pg.time.Clock()
+    # 输入回显：焦点状态 + 最近按键。选择界面是"第一个能按的地方"，
+    # 一旦这里没反应，用户没法判断是窗口没焦点、输入法吃键，还是代码没处理。
+    echo = InputEcho()
 
     while True:
-        for e in pg.event.get():
+        events = pg.event.get()
+        for e in events:
+            echo.note(e)
             if e.type == pg.QUIT:
                 return None
             if e.type != pg.KEYDOWN:
@@ -85,6 +91,7 @@ def select():
 
         _draw(screen, title_font, header_font, item_font, desc_font,
               hint_font, items, cursor, active, confirmed)
+        echo.draw(screen, hint="方向键/Enter 都可按；没反应先看这里")
         pg.display.flip()
         clock.tick(60)
 
