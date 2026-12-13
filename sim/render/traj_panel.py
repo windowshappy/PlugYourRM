@@ -44,7 +44,9 @@ class TrajPanel:
         self.viewport = viewport
         self.resources = resources
         self.rect = pg.Rect(*_PANEL_RECT)
-        self.visible = True        # 默认打开：这是本轮的主角，先让人看见
+        # 默认关：这块浮在主视图右上角，会挡住靶车和视场扇形。
+        # 弹道要看的时候按 T 叫出来，看完再按 T 收掉。
+        self.visible = False
 
     # ---------------------------------------------------------------- 开关
     def switch_visible(self) -> bool:

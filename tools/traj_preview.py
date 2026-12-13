@@ -58,6 +58,8 @@ def main() -> int:
             sim.bullet_manager.pull_trigger()
         sim._advance(dt)
 
+    # 面板默认是关的（它会挡住主视图），这个工具专门预览面板，所以自己打开
+    sim.render_manager.traj_panel.visible = True
     sim.render_manager.show()
     pg.display.flip()
     pg.image.save(sim.render_manager.viewport.screen, args.out)
